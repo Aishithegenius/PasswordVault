@@ -1,146 +1,112 @@
-import os
 import json
-import base64
+import os
 import hashlib
-import getpass
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+import base64
+from cryptography.fernet import Fernet
 
+VAULT_FILE = "vault.json"
+KEY_FILE = "key.key"
 
-class PasswordVault:
-    def __init__(self, filename="vault.json"):
-        self.filename = filename
-        self.salt = None
-        self.master_hash = None
-        self.data = {}
-        self.load()
+def generate_key(password):
+    return base64.urlsafe_b64encode(hashlib.sha256(password.encode()).digest())
 
-    # ---------------- AUTH ----------------
-    def hash_master(self, password):
-        return hashlib.sha256((password + str(self.salt)).encode()).hexdigest()
+def load_key(master_password):
+    return generate_key(master_password)
 
-    def setup_master(self, password):
-        self.salt = os.urandom(16)
-        self.master_hash = self.hash_master(password)
-        self.save()
-        print("Vault created!")
+def encrypt_data(key, data):
+    f = Fernet(key)
+    return f.encrypt(data.encode()).decode()
 
-    def verify_master(self, password):
-        return self.hash_master(password) == self.master_hash
+def decrypt_data(key, data):
+    f = Fernet(key)
+    return f.decrypt(data.encode()).decode()
 
-    # ---------------- ENCRYPTION ----------------
-    def get_key(self):
-        return hashlib.sha256(self.salt).digest()
+def load_vault():
+    if not os.path.exists(VAULT_FILE):
+        return {}
+    with open(VAULT_FILE, "r") as f:
+        return json.load(f)
 
-    def encrypt(self, text):
-        key = self.get_key()
-        iv = os.urandom(16)
+def save_vault(vault):
+    with open(VAULT_FILE, "w") as f:
+        json.dump(vault, f)
 
-        cipher = Cipher(algorithms.AES(key), modes.CFB(iv))
-        encryptor = cipher.encryptor()
+def setup_master():
+    print("FIRST TIME SETUP")
+    master = input("Create master password: ")
+    with open(KEY_FILE, "w") as f:
+        f.write(hashlib.sha256(master.encode()).hexdigest())
+    print("Master password created!")
+    return master
 
-        encrypted = encryptor.update(text.encode()) + encryptor.finalize()
-        return base64.b64encode(iv + encrypted).decode()
+def verify_master():
+    if not os.path.exists(KEY_FILE):
+        return setup_master()
 
-    def decrypt(self, text):
-        key = self.get_key()
+    stored = open(KEY_FILE).read()
+    master = input("Enter master password: ")
 
-        raw = base64.b64decode(text)
-        iv = raw[:16]
-        data = raw[16:]
+    if hashlib.sha256(master.encode()).hexdigest() != stored:
+        print("Wrong password!")
+        exit()
 
-        cipher = Cipher(algorithms.AES(key), modes.CFB(iv))
-        decryptor = cipher.decryptor()
+    return master
 
-        return decryptor.update(data) + decryptor.finalize()
+def add_password(vault, key):
+    site = input("Site/Label: ")
+    password = input("Password: ")
 
-    # ---------------- VAULT OPERATIONS ----------------
-    def add(self, site, username, password):
-        self.data[site] = {
-            "username": self.encrypt(username),
-            "password": self.encrypt(password)
-        }
-        self.save()
-        print("Saved!")
+    encrypted = encrypt_data(key, password)
+    vault[site] = encrypted
+    save_vault(vault)
 
-    def view(self):
-        if not self.data:
-            print("Vault empty")
-            return
+    print("Saved successfully!")
 
-        for site, creds in self.data.items():
-            print("\nSITE:", site)
-            print("USERNAME:", self.decrypt(creds["username"]).decode())
-            print("PASSWORD:", self.decrypt(creds["password"]).decode())
+def view_passwords(vault, key):
+    if not vault:
+        print("Vault is empty")
+        return
 
-    def delete(self, site):
-        if site in self.data:
-            del self.data[site]
-            self.save()
-            print("Deleted!")
-        else:
-            print("Not found")
+    for site, enc_pass in vault.items():
+        try:
+            print(site, ":", decrypt_data(key, enc_pass))
+        except:
+            print(site, ": [ERROR]")
 
-    # ---------------- FILE SAVE/LOAD ----------------
-    def save(self):
-        with open(self.filename, "w") as f:
-            json.dump({
-                "salt": base64.b64encode(self.salt).decode() if self.salt else None,
-                "master_hash": self.master_hash,
-                "data": self.data
-            }, f)
-
-    def load(self):
-        if not os.path.exists(self.filename):
-            return
-
-        with open(self.filename, "r") as f:
-            content = json.load(f)
-
-        self.salt = base64.b64decode(content["salt"]) if content["salt"] else None
-        self.master_hash = content["master_hash"]
-        self.data = content["data"]
-
-    # ---------------- CLI MENU ----------------
-    def menu(self):
-        while True:
-            print("\n===== PASSWORD VAULT =====")
-            print("1. Add password")
-            print("2. View passwords")
-            print("3. Delete password")
-            print("4. Exit")
-
-            choice = input("Choose: ")
-
-            if choice == "1":
-                site = input("Site: ")
-                username = input("Username: ")
-                password = getpass.getpass("Password: ")
-                self.add(site, username, password)
-
-            elif choice == "2":
-                self.view()
-
-            elif choice == "3":
-                site = input("Site: ")
-                self.delete(site)
-
-            elif choice == "4":
-                break
-
-
-# ---------------- RUN ----------------
-if __name__ == "__main__":
-    vault = PasswordVault()
-
-    if not vault.master_hash:
-        print("FIRST TIME SETUP")
-        pw = getpass.getpass("Create master password: ")
-        vault.setup_master(pw)
+def delete_password(vault):
+    site = input("Enter site to delete: ")
+    if site in vault:
+        del vault[site]
+        save_vault(vault)
+        print("Deleted successfully")
     else:
-        pw = getpass.getpass("Enter master password: ")
+        print("Not found")
 
-        if not vault.verify_master(pw):
-            print("Wrong password")
-            exit()
+def menu():
+    master = verify_master()
+    key = load_key(master)
 
-    vault.menu()
+    vault = load_vault()
+
+    while True:
+        print("\n--- PASSWORD VAULT ---")
+        print("1. Add password")
+        print("2. View passwords")
+        print("3. Delete password")
+        print("4. Exit")
+
+        choice = input("Choose: ")
+
+        if choice == "1":
+            add_password(vault, key)
+        elif choice == "2":
+            view_passwords(vault, key)
+        elif choice == "3":
+            delete_password(vault)
+        elif choice == "4":
+            break
+        else:
+            print("Invalid choice")
+
+if __name__ == "__main__":
+    menu()
